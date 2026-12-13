@@ -102,7 +102,7 @@ Route::get('/openapi.json', function () {
 });
 ```
 
-Resting walks the routes, finds resource type-hints, and emits a `3.0.0` document containing your `UserResource` schema. Decorate routes with `->docs(...)` and `->lists(...)` to enrich descriptions and response types.
+Resting walks the routes, finds resource type-hints, and emits a `3.0.0` document containing your `UserResource` schema. Annotate controller methods with `#[Doc(...)]` and `#[Lists(...)]` to enrich descriptions and response types.
 
 See [OpenAPI generation](./openapi) for the full picture.
 

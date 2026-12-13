@@ -3,9 +3,8 @@
 Resting registers a small set of route macros that:
 
 - Resolve typed resources from request bodies, query strings, and path parameters.
-- Attach human-readable docs and response-type metadata for OpenAPI generation.
 
-All macros come from `RestingServiceProvider` and are available on Laravel's `Illuminate\Routing\Route` instance returned by `Route::get`/`Route::post`/etc.
+The macro comes from `RestingServiceProvider` and is available on Laravel's `Illuminate\Routing\Route` instance returned by `Route::get`/`Route::post`/etc. Documentation metadata is **not** a macro — it is attached to the controller method with the `#[Doc]` and `#[Lists]` attributes described below.
 
 ## Applying the middleware
 
@@ -26,12 +25,8 @@ Or — the typical pattern in larger applications — apply it to a whole route 
 
 ```php
 Route::group(['middleware' => 'rest'], function () {
-    Route::post('/users', UsersController::class . '@store')
-        ->docs('Create a user.');
-
-    Route::get('/users', UsersController::class . '@index')
-        ->lists(UserResource::class)
-        ->docs('List users.');
+    Route::post('/users', UsersController::class . '@store');
+    Route::get('/users', UsersController::class . '@index');
 
     // … the rest of the API
 });
@@ -184,28 +179,53 @@ Custom fields shine in queries — see the [`SortField` example](./fields#defini
 
 Query and Params fields are emitted as `parameters[]` entries in the OpenAPI document, with `in: query` and `in: path` respectively. The field's type, validators, and required-ness flow through automatically — see [OpenAPI generation](./openapi#paths).
 
-## `->docs(string $text)`
+## `#[Doc(string|array $paragraphs)]`
 
-Attaches a human-readable description used by the OpenAPI generator as the route's `description`.
-
-```php
-Route::post('/users', UsersController::class . '@store')
-    ->rest()
-    ->docs('Create a new user.');
-```
-
-## `->lists(...$resources)`
-
-Marks the response as a list of one or more resource classes. The OpenAPI generator uses this to describe the response schema when the controller's return type isn't already a Resource subclass.
+Attaches a human-readable description to a controller method, a resource property, or a parameter. On a method, the first paragraph becomes the operation's `summary` and all paragraphs joined become its `description`.
 
 ```php
-Route::get('/users', UsersController::class . '@index')
-    ->rest()
-    ->lists(UserResource::class)
-    ->docs('List users.');
+use Seier\Resting\Annotations\Doc;
+
+#[Doc('Create a new user.')]
+public function store(UserResource $body): UserResource
+{
+    // …
+}
 ```
 
-You can pass multiple classes to describe a list whose elements may be any of several resources (typically used with `UnionResource`).
+`#[Doc]` is repeatable, and also accepts an array of paragraphs:
+
+```php
+#[Doc(['List users.', 'Results are ordered by name.'])]
+public function index() { /* … */ }
+```
+
+## `#[Lists(string $resource)]`
+
+Marks the response as a **list** of a resource class. The OpenAPI generator turns it into `{ type: array, items: { $ref: … } }` and uses it as the response schema whenever the controller's return type isn't itself a Resource subclass — including when it is `array`, `Collection`, or absent entirely.
+
+```php
+use Seier\Resting\Annotations\Lists;
+
+#[Doc('List users.')]
+#[Lists(UserResource::class)]
+public function index(UserSearchQuery $query)
+{
+    // …
+}
+```
+
+The attribute is repeatable; several classes describe a list whose elements may be any of them, emitted as `items: { oneOf: [ … ] }`:
+
+```php
+#[Lists(ArticleResource::class)]
+#[Lists(AnnouncementResource::class)]
+public function feed() { /* … */ }
+```
+
+Naming a `UnionResource` base expands to its sub-resources, so `#[Lists(EventBase::class)]` emits `items: { oneOf: [UserCreatedEvent, UserDeletedEvent] }`.
+
+A Resource return type wins over `#[Lists]` for the response schema; the listed resources are still pulled into `components.schemas`.
 
 ## Returning resources from controllers
 
@@ -234,27 +254,36 @@ use App\Http\Resources\UserResource;
 use App\Http\Queries\UserSearchQuery;
 use Illuminate\Support\Facades\Route;
 
-Route::post('/users', function (UserResource $body) {
-    $user = User::create($body->toArray());
-    return (new UserResource())->set($user->toArray());
-})
-    ->rest()
-    ->docs('Create a user.');
+Route::post('/users', [UsersController::class, 'store'])->rest();
+Route::get('/users', [UsersController::class, 'index'])->rest();
+```
 
-Route::get('/users', function (UserSearchQuery $query) {
-    return User::query()
-        ->when($query->name->isFilled(), fn ($q) => $q->where('name', 'like', '%' . $query->name->get() . '%'))
-        ->asPaginatedResource(
-            resourceMapper: fn (User $u) => (new UserResource())->set($u->toArray()),
-        );
-})
-    ->rest()
-    ->lists(UserResource::class)
-    ->docs('List users with optional name search.');
+```php
+class UsersController
+{
+    #[Doc('Create a user.')]
+    public function store(UserResource $body): UserResource
+    {
+        $user = User::create($body->toArray());
+
+        return (new UserResource())->set($user->toArray());
+    }
+
+    #[Doc('List users with optional name search.')]
+    #[Lists(UserResource::class)]
+    public function index(UserSearchQuery $query)
+    {
+        return User::query()
+            ->when($query->name->isFilled(), fn ($q) => $q->where('name', 'like', '%' . $query->name->get() . '%'))
+            ->asPaginatedResource(
+                resourceMapper: fn (User $u) => (new UserResource())->set($u->toArray()),
+            );
+    }
+}
 ```
 
 ## What's next
 
-- [OpenAPI generation](./openapi) — how `->docs()` and `->lists()` flow into the spec.
+- [OpenAPI generation](./openapi) — how `#[Doc]` and `#[Lists]` flow into the spec.
 - [Eloquent integration](./eloquent) — `asPaginatedResource` and `mapMany`.
 - [Marshalling](./marshalling) — the engine the middleware uses to hydrate parameters.

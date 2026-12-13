@@ -97,12 +97,15 @@ abstract class UnionResource extends Resource
 
     public function type(): array
     {
-        $type = 'object';
-        foreach ($this->_unionResources as $unionInstance) {
-            $oneOf[] = ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(get_class($unionInstance)))];
+        $oneOf = OpenAPI::resourceRefs($this->getDependantResources());
+
+        if ($oneOf === []) {
+            return [];
         }
 
-        return compact('type', 'oneOf');
+        return count($oneOf) === 1
+            ? $oneOf[0]
+            : ['type' => 'object', 'oneOf' => $oneOf];
     }
 
     public function getDependantResources(): array

@@ -245,13 +245,17 @@ class ResourceArrayField extends Field implements ArrayAccess, Countable, Iterat
         $allowsNullElements = $this->allowsNullElements();
 
         if ($this->resource instanceof UnionResource) {
-            $items = [
-                'oneOf' => array_map(fn ($resource) => [
-                    '$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName($resource))
-                ], $this->resource->getDependantResources()),
-            ];
+            $oneOf = OpenAPI::resourceRefs($this->resource->getDependantResources());
 
-            if ($allowsNullElements) {
+            if ($oneOf === []) {
+                return ['type' => 'array', 'items' => []];
+            }
+
+            $items = count($oneOf) === 1
+                ? $oneOf[0]
+                : ['oneOf' => $oneOf];
+
+            if ($allowsNullElements && !isset($items['$ref'])) {
                 $items['nullable'] = true;
             }
 

@@ -34,15 +34,17 @@ The constructor walks the routes immediately, so `toArray()` is cheap once insta
         'title'   => config('resting.api_name'),
     ],
     'servers' => config('resting.documentation.servers'),
+    'security' => config('resting.documentation.security'),
     'paths' => [ /* one entry per route */ ],
     'components' => [
+        'securitySchemes' => config('resting.documentation.security_schemes'),
         'schemas'    => [ /* every reachable Resource */ ],
         'parameters' => [ /* every Query/Params field */ ],
     ],
 ]
 ```
 
-The `info` and `servers` blocks come from the published `config/resting.php`.
+The `info`, `servers`, `security` and `securitySchemes` blocks come from the published `config/resting.php`. Resting has no concept of authentication, so it emits the security blocks verbatim from configuration rather than inferring them — leave them empty and they are omitted.
 
 ### Paths
 
@@ -50,12 +52,16 @@ For each route, the generator emits a path keyed by the URI and HTTP method:
 
 | Source | Becomes |
 | --- | --- |
-| `->docs($text)` | The path `description`. |
-| Resource type-hint on `POST` / `PATCH` / `PUT` | A `requestBody` with a `$ref` to the resource schema. |
+| `#[Doc($text)]` on the action | The operation `summary` (first paragraph) and `description` (all paragraphs). |
+| The declaring controller's class name | The operation's single `tag`, with a trailing `Controller` stripped. |
+| Resource type-hint on any non-`GET` method | A `requestBody` with a `$ref` to the resource schema. |
 | `Query`-typed parameter | `parameters[]` entries with `in: query`. |
 | `Params`-typed parameter | `parameters[]` entries with `in: path`. |
 | Controller return type | The 200 response schema (recursively traced through resources). |
-| `->lists($resourceClass)` | Used as the response schema when the return type isn't itself a Resource. |
+| `#[Lists($resourceClass)]` | An array response schema, used whenever the return type isn't itself a Resource. |
+| Any request input at all | A `422` response referencing the validation-error schema the middleware emits. |
+
+`requestBody` is emitted for every method except `GET`/`HEAD`, because `RestingMiddleware` marshals a body resource regardless of verb — a `DELETE` that type-hints a Resource really does take a body.
 
 #### Variadic / list payloads
 
@@ -71,6 +77,21 @@ The generator emits a schema for every Resource it encounters:
 - Nested `ResourceField` / `ResourceArrayField` references emit `$ref`s and pull the referenced resource into the components.
 
 Schema names are derived from the resource's PHP class name. The `App\Api\Resources\` prefix is stripped, and namespace separators become underscores. So `App\Api\Resources\Users\UserResource` becomes `Users_UserResource`.
+
+### Validation errors
+
+Any operation that accepts a request body, query parameter, or path parameter can be rejected by `RestingMiddleware` before the controller runs. Those operations get a `422` response referencing two generated component schemas, `RestingValidationErrors` and `RestingValidationError`, which mirror the middleware's envelope exactly:
+
+```json
+{
+    "message": "One or more errors prevented the request from being fulfilled.",
+    "errors": {
+        "body":  [ { "path": "email", "message": "Field is required." } ],
+        "query": [],
+        "param": []
+    }
+}
+```
 
 ### Polymorphic schemas
 
@@ -91,35 +112,56 @@ UserCreatedEvent:
       type: string
 ```
 
-## Decorating routes
+## Decorating controllers
 
-The generator depends on a few hints to build a useful spec.
+The generator depends on a few hints to build a useful spec. They are PHP attributes on the controller method, not route macros.
 
-### `->docs($text)` — endpoint description
+### `#[Doc(...)]` — endpoint description
 
 ```php
-Route::post('/users', UsersController::class . '@store')
-    ->rest()
-    ->docs('Create a user. Returns the persisted record.');
+use Seier\Resting\Annotations\Doc;
+
+#[Doc('Create a user. Returns the persisted record.')]
+public function store(UserResource $body): UserResource { /* … */ }
 ```
 
-### `->lists(...$resources)` — list responses
+### `#[Lists(...)]` — list responses
 
 When the controller doesn't have a Resource return type, mark its response shape:
 
 ```php
-Route::get('/users', UsersController::class . '@index')
-    ->rest()
-    ->lists(UserResource::class);
+use Seier\Resting\Annotations\Lists;
+
+#[Lists(UserResource::class)]
+public function index() { /* … */ }
 ```
 
-Multiple classes describe a heterogeneous list:
+This produces the response schema, not just a component registration:
+
+```yaml
+responses:
+  '200':
+    content:
+      application/json:
+        schema:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserResource'
+```
+
+It applies whenever the return type isn't a Resource — so `: array`, `: Collection` and a missing return type all work, and you do not have to add return types to hundreds of controllers to get a described response.
+
+Repeat the attribute to describe a heterogeneous list:
 
 ```php
-Route::get('/feed', FeedController::class . '@index')
-    ->rest()
-    ->lists(ArticleResource::class, AnnouncementResource::class);
+#[Lists(ArticleResource::class)]
+#[Lists(AnnouncementResource::class)]
+public function feed() { /* … */ }
 ```
+
+which emits `items: { oneOf: [ArticleResource, AnnouncementResource] }`. Naming a `UnionResource` base expands to its sub-resources.
+
+A Resource return type takes precedence over `#[Lists]` for the response schema; the listed resources are still registered as components.
 
 ### Return-type tracing
 
@@ -143,9 +185,19 @@ return [
     'api_name' => 'Acme API',
     'version'  => '2024-05-01',
     'documentation' => [
+        'info' => [
+            'description' => 'Everything the Acme platform exposes over HTTP.',
+            'license' => ['name' => 'Proprietary'],
+        ],
         'servers' => [
             ['url' => 'https://api.acme.example', 'description' => 'Production'],
             ['url' => env('APP_URL', 'http://localhost'), 'description' => 'Local'],
+        ],
+        'security_schemes' => [
+            'jwt' => ['type' => 'http', 'scheme' => 'bearer', 'bearerFormat' => 'JWT'],
+        ],
+        'security' => [
+            ['jwt' => []],
         ],
     ],
 ];
@@ -161,15 +213,17 @@ The `OpenAPI` class exposes a few utility methods you may need when wiring up cu
 | --- | --- |
 | `OpenAPI::resourceRefName(string $className)` | The component-schema name for a resource class. |
 | `OpenAPI::componentPath(string $component, string $type = 'schemas')` | Builds a `#/components/{type}/{component}` reference. |
+| `OpenAPI::resourceRefs(array $resourceClasses)` | Deduplicated `$ref` entries for a list of resource classes, as used for `oneOf` members. |
 
 ## Caveats
 
 - Only `string`-backed enums are supported by `EnumField`; integer-backed enums won't render.
 - The generator inspects controller signatures via reflection, which requires resources/query/params classes to have **no required constructor parameters**.
-- Route metadata is attached via property assignment (`$route->_docs`, `$route->_lists`), so route caching that drops these properties (e.g. `php artisan route:cache` followed by a closure-based generator endpoint) will lose the metadata. Regenerate the OpenAPI document at runtime, not at build time.
+- `#[Doc]` and `#[Lists]` live on the controller method, so they survive `php artisan route:cache`. A route whose action is a closure still gets a response schema from its return type, but gets no `tag`.
+- No `operationId` is emitted. Most tooling derives one from the method and path; if you need stable client method names, add them in a post-processing step where you control the naming policy.
 
 ## What's next
 
-- [Routes & Macros](./routes) — how `->rest()`, `->docs()`, and `->lists()` work.
+- [Routes & Macros](./routes) — how `->rest()`, `#[Doc]`, and `#[Lists]` work.
 - [Polymorphic resources](./polymorphism) — how unions are described in the spec.
 - [Configuration](./configuration) — the `config/resting.php` reference.

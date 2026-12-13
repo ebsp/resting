@@ -9,6 +9,8 @@ use Illuminate\Routing\Route;
 use Seier\Resting\Tests\TestCase;
 use Seier\Resting\Support\OpenAPI;
 use Illuminate\Routing\RouteCollection;
+use Seier\Resting\Tests\Meta\DocumentedQuery;
+use Seier\Resting\Tests\Meta\PeopleController;
 use Seier\Resting\Tests\Meta\PersonParams;
 use Seier\Resting\Tests\Meta\PetResource;
 use Seier\Resting\Tests\Meta\UnionResourceA;
@@ -816,6 +818,314 @@ class OpenAPITest extends TestCase
         $this->assertArrayHasKey('components', $schema);
         $this->assertArrayHasKey('schemas', $schema['components']);
         $this->assertArrayNotHasKey(static::resourceRefName($resource), $schema['components']['schemas']);
+    }
+
+    public function testListsAttributeBecomesArrayResponseSchemaWithoutReturnType()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', AnnotatedRoutes::listsPersons(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            [
+                'type' => 'array',
+                'items' => ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PersonResource::class))],
+            ],
+            $schema['paths']['/persons']['get']['responses']['200']['content']['application/json']['schema']
+        );
+    }
+
+    public function testListsAttributeOverridesArrayReturnType()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', AnnotatedRoutes::listsPersonsReturningArray(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            [
+                'type' => 'array',
+                'items' => ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PersonResource::class))],
+            ],
+            $schema['paths']['/persons']['get']['responses']['200']['content']['application/json']['schema']
+        );
+    }
+
+    public function testListsAttributeOverridesCollectionReturnType()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', AnnotatedRoutes::listsPersonsReturningCollection(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            [
+                'type' => 'array',
+                'items' => ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PersonResource::class))],
+            ],
+            $schema['paths']['/persons']['get']['responses']['200']['content']['application/json']['schema']
+        );
+    }
+
+    public function testMultipleListsAttributesBecomeHeterogeneousArray()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'feed', AnnotatedRoutes::listsPersonsAndPets(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            [
+                'type' => 'array',
+                'items' => [
+                    'oneOf' => [
+                        ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PersonResource::class))],
+                        ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PetResource::class))],
+                    ],
+                ],
+            ],
+            $schema['paths']['/feed']['get']['responses']['200']['content']['application/json']['schema']
+        );
+    }
+
+    public function testListsAttributeExpandsUnionBaseIntoItems()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'union', AnnotatedRoutes::listsUnionBase(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            [
+                'type' => 'array',
+                'items' => [
+                    'oneOf' => [
+                        ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(UnionResourceA::class))],
+                        ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(UnionResourceB::class))],
+                    ],
+                ],
+            ],
+            $schema['paths']['/union']['get']['responses']['200']['content']['application/json']['schema']
+        );
+    }
+
+    public function testResourceReturnTypeTakesPrecedenceOverListsAttribute()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'pet', AnnotatedRoutes::listsPersonsReturningPet(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PetResource::class))],
+            $schema['paths']['/pet']['get']['responses']['200']['content']['application/json']['schema']
+        );
+        $this->assertComponentExists($schema, PersonResource::class);
+    }
+
+    public function testUnionLeafResponseIsReferencedDirectly()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'leaf', AnnotatedRoutes::returnsUnionLeaf(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(UnionResourceA::class))],
+            $schema['paths']['/leaf']['get']['responses']['200']['content']['application/json']['schema']
+        );
+        $this->assertComponentExists($schema, UnionResourceA::class);
+    }
+
+    public function testNonResourceUnionMemberIsNotEmittedAsEmptySchema()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['POST'], 'revoke', AnnotatedRoutes::returnsResourceOrResponse(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PersonResource::class))],
+            $schema['paths']['/revoke']['post']['responses']['200']['content']['application/json']['schema']
+        );
+    }
+
+    public function testDeleteWithResourceParameterEmitsRequestBody()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['DELETE'], 'persons', AnnotatedRoutes::deletesPerson(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName(PersonResource::class))],
+            $schema['paths']['/persons']['delete']['requestBody']['content']['application/json']['schema']
+        );
+    }
+
+    public function testGetWithResourceParameterDoesNotEmitRequestBody()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', AnnotatedRoutes::deletesPerson(...)));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertArrayNotHasKey('requestBody', $schema['paths']['/persons']['get']);
+    }
+
+    public function testQueryParameterCarriesPropertyDoc()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', fn (DocumentedQuery $q) => null));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $parameters = $schema['components']['parameters'];
+        $name = $parameters[OpenAPI::resourceRefName(DocumentedQuery::class) . '_name'];
+
+        $this->assertStringStartsWith(DocumentedQuery::NAME_FIELD_DOC, $name['description']);
+        $this->assertStringNotContainsString(
+            DocumentedQuery::NAME_FIELD_DOC,
+            $parameters[OpenAPI::resourceRefName(DocumentedQuery::class) . '_age']['description']
+        );
+    }
+
+    public function testOperationIsTaggedWithControllerName()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', [PeopleController::class, 'index']));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(['People'], $schema['paths']['/persons']['get']['tags']);
+    }
+
+    public function testOperationSummaryIsFirstDocParagraph()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', [PeopleController::class, 'index']));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $endpoint = $schema['paths']['/persons']['get'];
+
+        $this->assertSame(PeopleController::SUMMARY, $endpoint['summary']);
+        $this->assertSame(
+            PeopleController::SUMMARY . "\n\n" . PeopleController::DETAIL,
+            $endpoint['description']
+        );
+    }
+
+    public function testValidationErrorResponseIsDescribedForOperationsWithInput()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['POST'], 'persons', fn (PersonResource $r) => null));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertSame(
+            ['$ref' => OpenAPI::componentPath(OpenAPI::VALIDATION_ERRORS_SCHEMA)],
+            $schema['paths']['/persons']['post']['responses']['422']['content']['application/json']['schema']
+        );
+        $this->assertArrayHasKey(OpenAPI::VALIDATION_ERRORS_SCHEMA, $schema['components']['schemas']);
+        $this->assertArrayHasKey(OpenAPI::VALIDATION_ERROR_SCHEMA, $schema['components']['schemas']);
+    }
+
+    public function testValidationErrorResponseIsOmittedWithoutInput()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', fn (): PersonResource => null));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $this->assertArrayNotHasKey('422', $schema['paths']['/persons']['get']['responses']);
+        $this->assertArrayNotHasKey(OpenAPI::VALIDATION_ERRORS_SCHEMA, $schema['components']['schemas']);
+    }
+
+    public function testEveryComponentSchemaIsReachableFromPaths()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', AnnotatedRoutes::listsPersons(...)));
+        $routeCollection->add(new Route(['GET'], 'union', AnnotatedRoutes::listsUnionBase(...)));
+        $routeCollection->add(new Route(['POST'], 'pets', fn (PetResource $r) => null));
+
+        $openAPI = new OpenAPI($routeCollection);
+        $schema = $openAPI->toArray();
+
+        $reachable = [];
+        $queue = $this->collectRefs($schema['paths']);
+        while ($queue !== []) {
+            $ref = array_pop($queue);
+            if (isset($reachable[$ref]) || !str_contains($ref, '/schemas/')) {
+                continue;
+            }
+
+            $reachable[$ref] = true;
+            $name = substr($ref, strrpos($ref, '/') + 1);
+            $queue = array_merge($queue, $this->collectRefs($schema['components']['schemas'][$name] ?? []));
+        }
+
+        foreach (array_keys($schema['components']['schemas']) as $name) {
+            $this->assertArrayHasKey(
+                OpenAPI::componentPath($name),
+                $reachable,
+                "Component schema $name is not referenced by anything."
+            );
+        }
+    }
+
+    public function testSecuritySchemesAndInfoComeFromConfiguration()
+    {
+        config()->set('resting.documentation.info.description', 'An API.');
+        config()->set('resting.documentation.security_schemes', [
+            'bearer' => ['type' => 'http', 'scheme' => 'bearer'],
+        ]);
+        config()->set('resting.documentation.security', [['bearer' => []]]);
+
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'persons', fn (): PersonResource => null));
+
+        $schema = (new OpenAPI($routeCollection))->toArray();
+
+        $this->assertSame('An API.', $schema['info']['description']);
+        $this->assertSame(
+            ['bearer' => ['type' => 'http', 'scheme' => 'bearer']],
+            $schema['components']['securitySchemes']
+        );
+        $this->assertSame([['bearer' => []]], $schema['security']);
+    }
+
+    private function collectRefs(mixed $node, array $refs = []): array
+    {
+        if (!is_array($node)) {
+            return $refs;
+        }
+
+        foreach ($node as $key => $value) {
+            if ($key === '$ref' && is_string($value)) {
+                $refs[] = $value;
+            } else {
+                $refs = $this->collectRefs($value, $refs);
+            }
+        }
+
+        return $refs;
     }
 
     public static function resourceRefName($resourceClass): array|string

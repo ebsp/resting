@@ -162,15 +162,21 @@ use Seier\Resting\Support\OpenAPI;
 $spec = (new OpenAPI(Route::getRoutes()))->toArray();
 ```
 
-Annotate routes with helper macros:
+Annotate controller methods with attributes:
 
 ```php
-Route::post('/users', UserController::class)
-    ->docs('Create a new user.')
-    ->lists(UserResource::class);
+use Seier\Resting\Annotations\Doc;
+use Seier\Resting\Annotations\Lists;
+
+#[Doc('List users.')]
+#[Lists(UserResource::class)]
+public function index(UserSearchQuery $query)
+{
+    // …
+}
 ```
 
-Resources, query parameters, and route metadata are turned into `components.schemas`, `components.parameters`, and `paths` automatically.
+`#[Doc]` becomes the operation's summary and description; `#[Lists]` describes the response as an array of that resource, which is what you want whenever the method has no Resource return type. Resources, query parameters, and route metadata are turned into `components.schemas`, `components.parameters`, and `paths` automatically.
 
 ## Documentation
 
