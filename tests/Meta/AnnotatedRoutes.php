@@ -2,6 +2,8 @@
 
 namespace Seier\Resting\Tests\Meta;
 
+use Illuminate\Http\Response;
+use Illuminate\Support\Collection;
 use Seier\Resting\Annotations\Doc;
 use Seier\Resting\Annotations\Lists;
 
@@ -63,6 +65,44 @@ class AnnotatedRoutes
 
     #[Lists(PersonResource::class)]
     public static function listsPersons(): void
+    {
+    }
+
+    #[Lists(PersonResource::class)]
+    public static function listsPersonsReturningArray(): array
+    {
+        return [];
+    }
+
+    #[Lists(PersonResource::class)]
+    public static function listsPersonsReturningCollection(): Collection
+    {
+        return new Collection();
+    }
+
+    #[Lists(PersonResource::class)]
+    #[Lists(PetResource::class)]
+    public static function listsPersonsAndPets(): void
+    {
+    }
+
+    #[Lists(PersonResource::class)]
+    public static function listsPersonsReturningPet(): PetResource
+    {
+        return new PetResource();
+    }
+
+    public static function returnsUnionLeaf(): UnionResourceA
+    {
+        return new UnionResourceA();
+    }
+
+    public static function returnsResourceOrResponse(): PersonResource|Response
+    {
+        return new PersonResource();
+    }
+
+    public static function deletesPerson(PersonResource $person): void
     {
     }
 

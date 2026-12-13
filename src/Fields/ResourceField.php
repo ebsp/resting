@@ -147,12 +147,15 @@ class ResourceField extends Field
         $resource = ($this->resourceFactory)();
 
         if ($resource instanceof UnionResource) {
-            return [
-                'type' => 'object',
-                'oneOf' => array_map(function ($resource) {
-                    return ['$ref' => OpenAPI::componentPath(OpenAPI::resourceRefName($resource))];
-                }, $resource->getDependantResources()),
-            ];
+            $oneOf = OpenAPI::resourceRefs($resource->getDependantResources());
+
+            if ($oneOf === []) {
+                return [];
+            }
+
+            return count($oneOf) === 1
+                ? $oneOf[0]
+                : ['type' => 'object', 'oneOf' => $oneOf];
         }
 
         return [

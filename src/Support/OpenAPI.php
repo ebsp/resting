@@ -33,10 +33,14 @@ use Illuminate\Contracts\Support\Responsable;
 class OpenAPI implements Arrayable, Responsable
 {
 
+    public const VALIDATION_ERRORS_SCHEMA = 'RestingValidationErrors';
+    public const VALIDATION_ERROR_SCHEMA = 'RestingValidationError';
+
     public array $document = [];
     protected RouteCollection $routes;
     protected array $resources = [];
     protected array $parameters = [];
+    protected bool $describesValidationErrors = false;
 
     public function __construct(RouteCollection $collection)
     {
@@ -50,8 +54,10 @@ class OpenAPI implements Arrayable, Responsable
         $this->processInfo();
 
         $this->processPaths();
+        $this->processSecuritySchemes();
         $this->processResources();
         $this->processParameters();
+        $this->processValidationErrors();
 
         $this->document = $this->normalizeRefSiblings($this->document);
         $this->document = $this->normalizeEmptySchemas($this->document);
@@ -61,6 +67,12 @@ class OpenAPI implements Arrayable, Responsable
     protected function emptySchema(): stdClass
     {
         return new stdClass();
+    }
+
+    protected function isEmptySchema(mixed $schema): bool
+    {
+        return $schema === []
+            || ($schema instanceof stdClass && (array)$schema === []);
     }
 
     protected function normalizeTypeReturn(array $type): array|stdClass
@@ -137,8 +149,25 @@ class OpenAPI implements Arrayable, Responsable
             'title' => config('resting.api_name'),
         ];
 
+        foreach (['description', 'termsOfService', 'contact', 'license'] as $key) {
+            if ($value = config("resting.documentation.info.$key")) {
+                $this->document['info'][$key] = $value;
+            }
+        }
+
         if ($servers = config('resting.documentation.servers')) {
             $this->document['servers'] = $servers;
+        }
+
+        if ($security = config('resting.documentation.security')) {
+            $this->document['security'] = $security;
+        }
+    }
+
+    protected function processSecuritySchemes(): void
+    {
+        if ($securitySchemes = config('resting.documentation.security_schemes')) {
+            $this->document['components']['securitySchemes'] = $securitySchemes;
         }
     }
 
@@ -152,13 +181,23 @@ class OpenAPI implements Arrayable, Responsable
                 return $field instanceof Field;
             });
 
-            $fields->each(function (Field $abstract, $key) use ($query, $where) {
-                $this->document['components']['parameters'][static::parametersRefName(get_class($query), $key)] = [
+            $queryReflection = new ReflectionClass($query);
+
+            $fields->each(function (Field $abstract, $key) use ($query, $queryReflection, $where) {
+                $parameter = [
                     'in' => $where,
                     'name' => $key,
                     'required' => $abstract->isRequired(),
-                    'schema' => $this->normalizeTypeReturn($abstract->type()),
                 ];
+
+                $description = $this->describeField($abstract, $queryReflection, $key);
+                if ($description !== null) {
+                    $parameter['description'] = $description;
+                }
+
+                $parameter['schema'] = $this->normalizeTypeReturn($abstract->type());
+
+                $this->document['components']['parameters'][static::parametersRefName(get_class($query), $key)] = $parameter;
             });
         }
     }
@@ -241,24 +280,7 @@ class OpenAPI implements Arrayable, Responsable
 
                 $merge = [];
 
-                $description = null;
-
-                if ($validator = $field->getValidator()) {
-                    $description = $validator->description();
-                    if ($secondary = $validator->getSecondaryValidators()) {
-                        $description .= "<br/>The value must also conform to the following:";
-                        foreach ($secondary as $val) {
-                            $description .= "<br/>&nbsp;&nbsp;- " . $val->description();
-                        }
-                    }
-                }
-
-                $docDescription = $this->describePropertyDoc($resourceReflection, $fieldName);
-                if ($docDescription !== null) {
-                    $description = $description
-                        ? $docDescription . "\n\n" . $description
-                        : $docDescription;
-                }
+                $description = $this->describeField($field, $resourceReflection, $fieldName);
 
                 if ($description !== null) {
                     $merge['description'] = $description;
@@ -282,6 +304,30 @@ class OpenAPI implements Arrayable, Responsable
         }
 
         $this->document['components']['schemas'][static::resourceRefName(get_class($resource))] = $schema;
+    }
+
+    protected function describeField(Field $field, ReflectionClass $resourceReflection, string $fieldName): ?string
+    {
+        $description = null;
+
+        if ($validator = $field->getValidator()) {
+            $description = $validator->description();
+            if ($secondary = $validator->getSecondaryValidators()) {
+                $description .= "<br/>The value must also conform to the following:";
+                foreach ($secondary as $val) {
+                    $description .= "<br/>&nbsp;&nbsp;- " . $val->description();
+                }
+            }
+        }
+
+        $docDescription = $this->describePropertyDoc($resourceReflection, $fieldName);
+        if ($docDescription !== null) {
+            $description = $description
+                ? $docDescription . "\n\n" . $description
+                : $docDescription;
+        }
+
+        return $description;
     }
 
     protected function describePropertyDoc(ReflectionClass $resourceReflection, string $fieldName): ?string
@@ -323,14 +369,23 @@ class OpenAPI implements Arrayable, Responsable
         $actionReflection = $this->getRouteActionReflection($route);
         $endpointDescription = $actionReflection ? Doc::descriptionFor($actionReflection) : null;
 
-        $endpoint = [
-            'description' => $endpointDescription ?? '',
-            'responses' => [
-                '200' => [
-                    'description' => ($endpointDescription !== null && $endpointDescription !== '') ? $endpointDescription : 'OK',
-                    'content' => [
-                        'application/json' => $this->describeResponse($route),
-                    ],
+        $endpoint = [];
+
+        if ($tag = $this->describeTag($actionReflection)) {
+            $endpoint['tags'] = [$tag];
+        }
+
+        $summary = $actionReflection ? Arr::first(Doc::paragraphsFor($actionReflection)) : null;
+        if ($summary !== null && $summary !== '') {
+            $endpoint['summary'] = $summary;
+        }
+
+        $endpoint['description'] = $endpointDescription ?? '';
+        $endpoint['responses'] = [
+            '200' => [
+                'description' => ($endpointDescription !== null && $endpointDescription !== '') ? $endpointDescription : 'OK',
+                'content' => [
+                    'application/json' => $this->describeResponse($route),
                 ],
             ],
         ];
@@ -341,7 +396,7 @@ class OpenAPI implements Arrayable, Responsable
                 return false;
             }
 
-            if ($type->isBuiltin()) {
+            if ($type->isBuiltin() || !class_exists($type->getName())) {
                 return false;
             }
 
@@ -356,7 +411,7 @@ class OpenAPI implements Arrayable, Responsable
             return false;
         });
 
-        if (in_array($method, ['POST', 'PATCH', 'PUT']) && $resourceClass) {
+        if ($resourceClass && !in_array($method, ['GET', 'HEAD'], true)) {
             /** @var ReflectionParameter $resourceClass */
             $this->addResource($resourceClass->getType()->getName());
             $resourceName = $resourceClass->getType()->getName();
@@ -411,7 +466,7 @@ class OpenAPI implements Arrayable, Responsable
                 return false;
             }
 
-            if ($type->isBuiltin()) {
+            if ($type->isBuiltin() || !class_exists($type->getName())) {
                 return false;
             }
 
@@ -451,7 +506,7 @@ class OpenAPI implements Arrayable, Responsable
                 return false;
             }
 
-            if ($type->isBuiltin()) {
+            if ($type->isBuiltin() || !class_exists($type->getName())) {
                 return false;
             }
 
@@ -526,7 +581,70 @@ class OpenAPI implements Arrayable, Responsable
             $endpoint['parameters'][] = $paramEntry;
         }
 
+        if (isset($endpoint['requestBody']) || ($endpoint['parameters'] ?? []) !== []) {
+            $this->describesValidationErrors = true;
+
+            $endpoint['responses']['422'] = [
+                'description' => 'One or more errors prevented the request from being fulfilled.',
+                'content' => [
+                    'application/json' => [
+                        'schema' => ['$ref' => static::componentPath(static::VALIDATION_ERRORS_SCHEMA)],
+                    ],
+                ],
+            ];
+        }
+
         return $endpoint;
+    }
+
+    protected function describeTag(?ReflectionFunctionAbstract $actionReflection): ?string
+    {
+        if (!$actionReflection instanceof ReflectionMethod) {
+            return null;
+        }
+
+        $shortName = $actionReflection->getDeclaringClass()->getShortName();
+        $trimmed = preg_replace('/Controller$/', '', $shortName);
+
+        return $trimmed === '' ? $shortName : $trimmed;
+    }
+
+    protected function processValidationErrors(): void
+    {
+        if (!$this->describesValidationErrors) {
+            return;
+        }
+
+        $errorList = [
+            'type' => 'array',
+            'items' => ['$ref' => static::componentPath(static::VALIDATION_ERROR_SCHEMA)],
+        ];
+
+        $this->document['components']['schemas'][static::VALIDATION_ERROR_SCHEMA] = [
+            'type' => 'object',
+            'required' => ['path', 'message'],
+            'properties' => [
+                'path' => ['type' => 'string'],
+                'message' => ['type' => 'string'],
+            ],
+        ];
+
+        $this->document['components']['schemas'][static::VALIDATION_ERRORS_SCHEMA] = [
+            'type' => 'object',
+            'required' => ['message', 'errors'],
+            'properties' => [
+                'message' => ['type' => 'string'],
+                'errors' => [
+                    'type' => 'object',
+                    'required' => ['body', 'query', 'param'],
+                    'properties' => [
+                        'body' => $errorList,
+                        'query' => $errorList,
+                        'param' => $errorList,
+                    ],
+                ],
+            ],
+        ];
     }
 
     protected function scalarSchemaForName(string $name): array
@@ -545,12 +663,14 @@ class OpenAPI implements Arrayable, Responsable
         $resourceClassesSeen = new ArrayObject();
         $responseType = $this->emptySchema();
         $returnType = null;
+        $listedResources = [];
 
         $actionReflection = $this->getRouteActionReflection($route);
         if ($actionReflection) {
             $returnType = $actionReflection->getReturnType();
+            $listedResources = Lists::resourcesFor($actionReflection);
 
-            foreach (Lists::resourcesFor($actionReflection) as $type) {
+            foreach ($listedResources as $type) {
                 $resourceClassesSeen[] = $type;
             }
         }
@@ -561,6 +681,10 @@ class OpenAPI implements Arrayable, Responsable
                 $reflected = $this->emptySchema();
             }
             $responseType = $reflected;
+        }
+
+        if ($listedResources !== [] && !$this->typeReferencesResource($returnType)) {
+            $responseType = $this->listedResourcesSchema($listedResources);
         }
 
         foreach ($resourceClassesSeen as $resourceClass) {
@@ -575,6 +699,55 @@ class OpenAPI implements Arrayable, Responsable
         }
 
         return ['schema' => $responseType];
+    }
+
+    /**
+     * @param class-string<Resource>[] $resourceClasses
+     */
+    protected function listedResourcesSchema(array $resourceClasses): array|stdClass
+    {
+        $members = [];
+
+        foreach ($resourceClasses as $resourceClass) {
+            $schemas = $this->isUnionSubclass($resourceClass)
+                ? $this->createOneOfArray($resourceClass)
+                : [['$ref' => static::componentPath(static::resourceRefName($resourceClass))]];
+
+            foreach ($schemas as $schema) {
+                $members[$schema['$ref']] = $schema;
+            }
+        }
+
+        $members = array_values($members);
+
+        if ($members === []) {
+            return $this->emptySchema();
+        }
+
+        return [
+            'type' => 'array',
+            'items' => count($members) === 1
+                ? $members[0]
+                : ['oneOf' => $members],
+        ];
+    }
+
+    protected function typeReferencesResource(?ReflectionType $type): bool
+    {
+        if ($type instanceof ReflectionUnionType) {
+            foreach ($type->getTypes() as $inner) {
+                if ($this->typeReferencesResource($inner)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return $type instanceof ReflectionNamedType
+            && !$type->isBuiltin()
+            && class_exists($type->getName())
+            && (new ReflectionClass($type->getName()))->isSubclassOf(Resource::class);
     }
 
     protected function getRouteActionReflection(Route $route): ?ReflectionFunctionAbstract
@@ -612,7 +785,7 @@ class OpenAPI implements Arrayable, Responsable
 
                 $memberSchema = $this->createTypeFromReflectionType($inner, $resourceClassesSeen);
 
-                if (is_array($memberSchema) && $memberSchema === []) {
+                if ($this->isEmptySchema($memberSchema)) {
                     continue;
                 }
 
@@ -620,9 +793,11 @@ class OpenAPI implements Arrayable, Responsable
             }
 
             if ($members === []) {
-                return $type->allowsNull()
-                    ? ['nullable' => true]
-                    : $this->emptySchema();
+                return $this->emptySchema();
+            }
+
+            if (count($members) === 1 && !$type->allowsNull()) {
+                return $members[0];
             }
 
             return [
@@ -632,6 +807,10 @@ class OpenAPI implements Arrayable, Responsable
         }
 
         if ($type instanceof ReflectionNamedType) {
+            if (in_array($type->getName(), ['void', 'never', 'null'], true)) {
+                return $this->emptySchema();
+            }
+
             if ($type->isBuiltin()) {
                 return [
                     'nullable' => $type->allowsNull(),
@@ -652,7 +831,7 @@ class OpenAPI implements Arrayable, Responsable
                         default => [],
                     })
                 ];
-            } else if ((new ReflectionClass($className = $type->getName()))->isSubclassOf(Resource::class)) {
+            } else if (class_exists($className = $type->getName()) && (new ReflectionClass($className))->isSubclassOf(Resource::class)) {
                 $resourceClassesSeen[] = $className;
 
                 if ($this->isUnionSubclass($className)) {
@@ -670,22 +849,26 @@ class OpenAPI implements Arrayable, Responsable
 
     protected function isUnionSubclass($className): bool
     {
-        return (new ReflectionClass($className))->isSubclassOf(UnionResource::class);
+        $parent = (new ReflectionClass($className))->getParentClass();
+
+        return $parent !== false && $parent->getName() === UnionResource::class;
     }
 
     protected function createOneOfArray($className): array
     {
-        return array_values(array_map(function (string $dependant) {
-            return ['$ref' => static::componentPath(static::resourceRefName($dependant))];
-        }, $this->getDependantResources($className)));
+        return static::resourceRefs($this->getDependantResources($className));
     }
 
     protected function unionResourceSchema(string $className): array|stdClass
     {
         $oneOf = $this->createOneOfArray($className);
 
-        return $oneOf === []
-            ? $this->emptySchema()
+        if ($oneOf === []) {
+            return $this->emptySchema();
+        }
+
+        return count($oneOf) === 1
+            ? $oneOf[0]
             : ['oneOf' => $oneOf];
     }
 
@@ -768,6 +951,21 @@ class OpenAPI implements Arrayable, Responsable
     public static function componentPath($component, $type = 'schemas'): string
     {
         return "#/components/$type/$component";
+    }
+
+    /**
+     * @param class-string<Resource>[] $resourceClasses
+     */
+    public static function resourceRefs(array $resourceClasses): array
+    {
+        $refs = [];
+
+        foreach ($resourceClasses as $resourceClass) {
+            $path = static::componentPath(static::resourceRefName($resourceClass));
+            $refs[$path] = ['$ref' => $path];
+        }
+
+        return array_values($refs);
     }
 
     public static function resourceRefName($resourceClass): array|string

@@ -107,7 +107,9 @@ class ArrayValidator extends BasePrimaryValidator implements PrimaryValidator
             default => [],
         };
 
-        $items['nullable'] = $elementsAreNullable;
+        if ($items !== []) {
+            $items['nullable'] = $elementsAreNullable;
+        }
 
         return [
             'type' => 'array',
