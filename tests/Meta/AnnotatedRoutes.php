@@ -6,6 +6,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
 use Seier\Resting\Annotations\Doc;
 use Seier\Resting\Annotations\Lists;
+use Seier\Resting\Annotations\OperationId;
 
 class AnnotatedRoutes
 {
@@ -21,6 +22,13 @@ class AnnotatedRoutes
     public const STACKED_ENDPOINT_DOC_FIRST = 'Velit esse cillum dolore eu fugiat nulla pariatur.';
     public const STACKED_ENDPOINT_DOC_SECOND = 'Excepteur sint occaecat cupidatat non proident.';
     public const STACKED_ENDPOINT_DOC_THIRD = 'Sunt in culpa qui officia deserunt mollit anim id est laborum.';
+
+    public const OPERATION_ID = 'listDescribedThings';
+
+    #[OperationId(self::OPERATION_ID)]
+    public static function namedEndpoint(): void
+    {
+    }
 
     public const STACKED_PARAM_DOC_FIRST = 'Sed ut perspiciatis unde omnis iste natus error.';
     public const STACKED_PARAM_DOC_SECOND = 'Sit voluptatem accusantium doloremque laudantium.';

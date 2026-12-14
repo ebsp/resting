@@ -27,6 +27,7 @@ use Illuminate\Routing\RouteCollection;
 use Seier\Resting\Fields\ResourceField;
 use Seier\Resting\Annotations\Doc;
 use Seier\Resting\Annotations\Lists;
+use Seier\Resting\Annotations\OperationId;
 use Illuminate\Contracts\Support\Arrayable;
 use Seier\Resting\Fields\ResourceArrayField;
 use Seier\Resting\Fields\CarbonField;
@@ -482,6 +483,36 @@ class OpenAPI implements Arrayable, Responsable
         $this->document['paths'] = $paths;
     }
 
+    /**
+     * A name for an operation nobody named, built from what makes it unique:
+     * its method and its path.
+     *
+     * Every segment is kept, including the version, so two versions of the
+     * same resource cannot collide. A path parameter becomes "by" and its
+     * name, which is how the id reads aloud: getV2TeachersById.
+     */
+    protected static function deriveOperationId(Route $route, string $method): string
+    {
+        $words = [strtolower($method)];
+
+        foreach (explode('/', trim($route->uri(), '/')) as $segment) {
+            if ($segment === '') {
+                continue;
+            }
+
+            if (preg_match('/^\{(.+?)\??\}$/', $segment, $matches)) {
+                $words[] = 'by';
+                $segment = $matches[1];
+            }
+
+            foreach (preg_split('/[^a-zA-Z0-9]+/', $segment, -1, PREG_SPLIT_NO_EMPTY) as $word) {
+                $words[] = $word;
+            }
+        }
+
+        return array_shift($words) . implode('', array_map(ucfirst(...), $words));
+    }
+
     protected function describeEndpoint(Route $route, $method): array
     {
         $actionReflection = $this->getRouteActionReflection($route);
@@ -496,12 +527,13 @@ class OpenAPI implements Arrayable, Responsable
         $paragraphs = $actionReflection ? Doc::paragraphsFor($actionReflection) : [];
         $summary = array_shift($paragraphs);
 
-        // A route's name is the stable handle for the operation. Clients that
-        // generate code or tools from the document key off operationId, and
-        // without one they are left deriving a name from the path.
-        if ($name = $route->getName()) {
-            $endpoint['operationId'] = $name;
-        }
+        // Every operation is named. A written #[OperationId] says what it is
+        // called; otherwise one is derived, because a client keying off
+        // operationId cannot key off a missing one. The route's own name is
+        // deliberately not used: that is Laravel's handle for generating
+        // URLs, and it means something else.
+        $endpoint['operationId'] = OperationId::forAction($actionReflection)
+            ?? static::deriveOperationId($route, $method);
 
         if ($summary !== null && $summary !== '') {
             $endpoint['summary'] = $summary;

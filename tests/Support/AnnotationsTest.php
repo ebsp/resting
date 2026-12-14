@@ -190,29 +190,87 @@ class AnnotationsTest extends TestCase
     }
 
     /**
-     * The handle a client keys off. Without it, anything generating code or
-     * tools from the document has to invent a name from the path.
+     * The handle a client keys off: generated SDKs turn it into a method
+     * name, and a tool-calling model is shown it as the name of the thing
+     * it may call. Worth writing rather than deriving.
      */
-    public function testRouteNameBecomesOperationId()
+    public function testOperationIdAttributeNamesTheOperation()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'described', AnnotatedRoutes::namedEndpoint(...)));
+
+        $schema = new OpenAPI($routeCollection)->toArray();
+
+        $this->assertSame(
+            AnnotatedRoutes::OPERATION_ID,
+            $schema['paths']['/described']['get']['operationId']
+        );
+    }
+
+    /**
+     * Laravel's route name is its handle for generating URLs, and means
+     * something else. Letting it name operations put two conventions in one
+     * namespace and leaked names never meant for the document.
+     */
+    public function testARouteNameDoesNotNameTheOperation()
     {
         $routeCollection = new RouteCollection();
         $route = new Route(['GET'], 'described', AnnotatedRoutes::describedEndpoint(...));
-        $route->name('listDescribedThings');
+        $route->name('some-pdf-report');
         $routeCollection->add($route);
 
         $schema = new OpenAPI($routeCollection)->toArray();
 
-        $this->assertSame('listDescribedThings', $schema['paths']['/described']['get']['operationId']);
+        $this->assertSame('getDescribed', $schema['paths']['/described']['get']['operationId']);
     }
 
-    public function testAnUnnamedRouteHasNoOperationId()
+    /**
+     * A client keying off operationId cannot key off a missing one, so an
+     * operation nobody named still gets a name.
+     */
+    public function testAnUnnamedOperationIsNamedAfterItsMethodAndPath()
     {
         $routeCollection = new RouteCollection();
-        $routeCollection->add(new Route(['GET'], 'described', AnnotatedRoutes::describedEndpoint(...)));
+        $routeCollection->add(new Route(['GET'], 'v2/teachers/{id}/absences', AnnotatedRoutes::describedEndpoint(...)));
 
         $schema = new OpenAPI($routeCollection)->toArray();
 
-        $this->assertArrayNotHasKey('operationId', $schema['paths']['/described']['get']);
+        $this->assertSame(
+            'getV2TeachersByIdAbsences',
+            $schema['paths']['/v2/teachers/{id}/absences']['get']['operationId']
+        );
+    }
+
+    /**
+     * operationId must be unique across a document. The version segment is
+     * kept for that reason: two versions of one resource are two operations.
+     */
+    public function testDerivedOperationIdsAreUniqueAcrossSimilarPaths()
+    {
+        $routeCollection = new RouteCollection();
+        foreach ([
+            ['GET', 'v1/teachers'],
+            ['GET', 'v2/teachers'],
+            ['POST', 'v2/teachers'],
+            ['GET', 'v2/teachers/{id}'],
+            ['GET', 'v2/teacher-absences'],
+        ] as [$method, $uri]) {
+            $routeCollection->add(new Route([$method], $uri, AnnotatedRoutes::describedEndpoint(...)));
+        }
+
+        $schema = new OpenAPI($routeCollection)->toArray();
+
+        $ids = [];
+        foreach ($schema['paths'] as $operations) {
+            foreach ($operations as $operation) {
+                $ids[] = $operation['operationId'];
+            }
+        }
+
+        $this->assertSame($ids, array_unique($ids));
+        $this->assertContains('getV1Teachers', $ids);
+        $this->assertContains('getV2TeachersById', $ids);
+        $this->assertContains('getV2TeacherAbsences', $ids);
     }
 
     public function testDocOnRequestBodyParameterBecomesRequestBodyDescription()
