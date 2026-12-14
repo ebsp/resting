@@ -4,6 +4,7 @@ namespace Seier\Resting\Support;
 
 use Closure;
 use stdClass;
+use BackedEnum;
 use ArrayObject;
 use ReflectionType;
 use ReflectionClass;
@@ -28,6 +29,13 @@ use Seier\Resting\Annotations\Doc;
 use Seier\Resting\Annotations\Lists;
 use Illuminate\Contracts\Support\Arrayable;
 use Seier\Resting\Fields\ResourceArrayField;
+use Seier\Resting\Fields\CarbonField;
+use Seier\Resting\Fields\CarbonGranularity;
+use Seier\Resting\Fields\CarbonPeriodField;
+use Seier\Resting\Validation\DefaultValue;
+use Seier\Resting\Validation\ArrayValidator;
+use Seier\Resting\Validation\PrimaryValidator;
+use Seier\Resting\Validation\Secondary\In\InValidator;
 use Illuminate\Contracts\Support\Responsable;
 
 class OpenAPI implements Arrayable, Responsable
@@ -195,7 +203,22 @@ class OpenAPI implements Arrayable, Responsable
                     $parameter['description'] = $description;
                 }
 
-                $parameter['schema'] = $this->normalizeTypeReturn($abstract->type());
+                $parameter['required'] = $this->isUnconditionallyRequired($abstract);
+                $parameter['schema'] = $this->enrichSchema(
+                    $this->normalizeTypeReturn($abstract->type()),
+                    $abstract,
+                );
+
+                // Arrays in a query string are sent comma-separated, not as
+                // repeated keys. Left unsaid, a generated client sends
+                // ?schools=1&schools=2 and the API sees one value.
+                if ($where === 'query'
+                    && is_array($parameter['schema'])
+                    && ($parameter['schema']['type'] ?? null) === 'array'
+                ) {
+                    $parameter['style'] = 'form';
+                    $parameter['explode'] = false;
+                }
 
                 $this->document['components']['parameters'][static::parametersRefName(get_class($query), $key)] = $parameter;
             });
@@ -231,7 +254,7 @@ class OpenAPI implements Arrayable, Responsable
         });
 
         $requiredFields = $fields->filter(function (Field $field) {
-            return $field->isRequired();
+            return $this->isUnconditionallyRequired($field);
         });
 
         $unionDiscriminatorKey = $resource instanceof UnionResource
@@ -294,7 +317,7 @@ class OpenAPI implements Arrayable, Responsable
                     return ['allOf' => [$fieldType]] + $merge;
                 }
 
-                return $merge + $fieldType;
+                return $merge + $this->enrichSchema($fieldType, $field);
 
             })->toArray(),
         ];
@@ -304,6 +327,102 @@ class OpenAPI implements Arrayable, Responsable
         }
 
         $this->document['components']['schemas'][static::resourceRefName(get_class($resource))] = $schema;
+    }
+
+    /**
+     * Adds to a field's schema what the type alone does not carry: the values
+     * it accepts, the format it is read in, and the value it takes when
+     * omitted. Each of these is the difference between a caller guessing and
+     * a caller knowing.
+     *
+     * A $ref is left alone: the referenced schema is described where it is
+     * defined, and merging into the reference would silently fork it.
+     */
+    protected function enrichSchema(array|stdClass $schema, Field $field): array|stdClass
+    {
+        if (!is_array($schema) || isset($schema['$ref']) || isset($schema['allOf'])) {
+            return $schema;
+        }
+
+        // A period is a pair of dates, and the API reads them as YYYY-MM-DD.
+        if ($field instanceof CarbonPeriodField && isset($schema['items']) && is_array($schema['items'])) {
+            $schema['items']['format'] = 'date';
+        }
+
+        if ($field instanceof CarbonField && $field->getGranularity() === CarbonGranularity::Date) {
+            $schema['format'] = 'date';
+        }
+
+        if (($default = $this->staticDefault($field)) !== null) {
+            $schema['default'] = $default;
+        }
+
+        $validator = $field->getValidator();
+
+        if ($validator instanceof ArrayValidator && isset($schema['items']) && is_array($schema['items'])) {
+            if ($options = $this->inOptions($validator->getElementValidator())) {
+                $schema['items']['enum'] = $options;
+            }
+        } elseif (!isset($schema['enum']) && $options = $this->inOptions($validator)) {
+            $schema['enum'] = $options;
+        }
+
+        return $schema;
+    }
+
+    /**
+     * Whether the field is required of every caller.
+     *
+     * A field required only under a predicate — "unless repetitions is given"
+     * — is not required, and saying it is turns a document into one that
+     * rejects valid requests before they are sent.
+     */
+    protected function isUnconditionallyRequired(Field $field): bool
+    {
+        return $field->isRequired() && !$field->getRequiredValidator()->hasPredicates();
+    }
+
+    /**
+     * The value the field takes when omitted, if that value is fixed.
+     *
+     * Conditional and computed defaults are left out: the first is not the
+     * default for everyone, and the second would freeze whatever the closure
+     * happened to return while the document was being generated.
+     */
+    protected function staticDefault(Field $field): string|int|float|bool|array|null
+    {
+        $default = collect([
+            ...$field->getRequiredValidator()->getDefaultValues(),
+            ...$field->getNullableValidator()->getDefaultValues(),
+        ])->first(fn (DefaultValue $candidate) => !$candidate->hasPredicates());
+
+        if (!$default || $default->isComputed()) {
+            return null;
+        }
+
+        $value = $default->getValue();
+        $value = $value instanceof BackedEnum ? $value->value : $value;
+
+        if (is_scalar($value)) {
+            return $value;
+        }
+
+        return is_array($value) && collect($value)->every(fn (mixed $item) => is_scalar($item))
+            ? $value
+            : null;
+    }
+
+    /**
+     * The closed list of values a validator accepts, if it has one.
+     *
+     * @return array<int, mixed>|null
+     */
+    protected function inOptions(?PrimaryValidator $validator): ?array
+    {
+        $in = collect($validator?->getSecondaryValidators() ?? [])
+            ->first(fn (mixed $secondary) => $secondary instanceof InValidator);
+
+        return $in?->getOptions();
     }
 
     protected function describeField(Field $field, ReflectionClass $resourceReflection, string $fieldName): ?string
@@ -320,14 +439,13 @@ class OpenAPI implements Arrayable, Responsable
             }
         }
 
+        // A written description wins outright. The generated prose is a
+        // fallback for fields nobody has described: appending it to a real
+        // description adds "The value must be an array" under a sentence
+        // that already said so, in every parameter, forever.
         $docDescription = $this->describePropertyDoc($resourceReflection, $fieldName);
-        if ($docDescription !== null) {
-            $description = $description
-                ? $docDescription . "\n\n" . $description
-                : $docDescription;
-        }
 
-        return $description;
+        return $docDescription ?? $description;
     }
 
     protected function describePropertyDoc(ReflectionClass $resourceReflection, string $fieldName): ?string
@@ -375,12 +493,28 @@ class OpenAPI implements Arrayable, Responsable
             $endpoint['tags'] = [$tag];
         }
 
-        $summary = $actionReflection ? Arr::first(Doc::paragraphsFor($actionReflection)) : null;
+        $paragraphs = $actionReflection ? Doc::paragraphsFor($actionReflection) : [];
+        $summary = array_shift($paragraphs);
+
+        // A route's name is the stable handle for the operation. Clients that
+        // generate code or tools from the document key off operationId, and
+        // without one they are left deriving a name from the path.
+        if ($name = $route->getName()) {
+            $endpoint['operationId'] = $name;
+        }
+
         if ($summary !== null && $summary !== '') {
             $endpoint['summary'] = $summary;
         }
 
-        $endpoint['description'] = $endpointDescription ?? '';
+        // Whatever the summary already said is not repeated here. Emitting the
+        // first paragraph twice makes every reader, human or machine, read the
+        // same sentence twice before reaching anything new. With nothing left
+        // to say the key is left out rather than set empty: an empty
+        // description is not a description.
+        if ($paragraphs) {
+            $endpoint['description'] = implode("\n\n", $paragraphs);
+        }
         $endpoint['responses'] = [
             '200' => [
                 'description' => ($endpointDescription !== null && $endpointDescription !== '') ? $endpointDescription : 'OK',
@@ -973,7 +1107,12 @@ class OpenAPI implements Arrayable, Responsable
         return str_replace(['App\\Api\\Resources\\', '\\'], ['', '_'], $resourceClass);
     }
 
-    protected static function parametersRefName($queryClass, $propertyName): string
+    /**
+     * The key a query property is filed under in components/parameters.
+     * Public for the same reason resourceRefName is: callers that read the
+     * generated document need to find things in it without guessing.
+     */
+    public static function parametersRefName($queryClass, $propertyName): string
     {
         return str_replace(['App\\Api\\Resources\\', '\\'], ['', '_'], $queryClass) . '_' . $propertyName;
     }

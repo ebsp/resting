@@ -75,6 +75,11 @@ class CarbonField extends Field
         return $this->value?->copy();
     }
 
+    public function getGranularity(): CarbonGranularity
+    {
+        return $this->granularity;
+    }
+
     public function granularity(CarbonGranularity $granularity): static
     {
         $this->granularity = $granularity;

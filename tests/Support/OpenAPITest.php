@@ -10,6 +10,7 @@ use Seier\Resting\Tests\TestCase;
 use Seier\Resting\Support\OpenAPI;
 use Illuminate\Routing\RouteCollection;
 use Seier\Resting\Tests\Meta\DocumentedQuery;
+use Seier\Resting\Tests\Meta\EnrichedQuery;
 use Seier\Resting\Tests\Meta\PeopleController;
 use Seier\Resting\Tests\Meta\PersonParams;
 use Seier\Resting\Tests\Meta\PetResource;
@@ -1024,10 +1025,7 @@ class OpenAPITest extends TestCase
         $endpoint = $schema['paths']['/persons']['get'];
 
         $this->assertSame(PeopleController::SUMMARY, $endpoint['summary']);
-        $this->assertSame(
-            PeopleController::SUMMARY . "\n\n" . PeopleController::DETAIL,
-            $endpoint['description']
-        );
+        $this->assertSame(PeopleController::DETAIL, $endpoint['description']);
     }
 
     public function testValidationErrorResponseIsDescribedForOperationsWithInput()
@@ -1145,5 +1143,100 @@ class OpenAPITest extends TestCase
     {
         $this->assertArrayHasKey('enum', $property, 'Property does not have enum constraint');
         $this->assertEquals($enumValues, $property['enum'], 'Property enum constraints do not match expected constraints.');
+    }
+
+    // --------------------------------------------- what a schema carries
+
+    private function enrichedParameters(): array
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'enriched', fn (EnrichedQuery $query) => null));
+
+        return new OpenAPI($routeCollection)->toArray()['components']['parameters'];
+    }
+
+    private function enrichedParameter(string $name): array
+    {
+        return $this->enrichedParameters()[OpenAPI::parametersRefName(EnrichedQuery::class, $name)];
+    }
+
+    /**
+     * A closed list of values is the difference between a caller choosing
+     * and a caller guessing, and a guess fails exactly like a typo.
+     */
+    public function testInValidatorBecomesEnum()
+    {
+        $this->assertSame(['open', 'closed'], $this->enrichedParameter('status')['schema']['enum']);
+    }
+
+    public function testInValidatorOnArrayElementsBecomesItemsEnum()
+    {
+        $schema = $this->enrichedParameter('kinds')['schema'];
+
+        $this->assertSame('array', $schema['type']);
+        $this->assertSame(['a', 'b'], $schema['items']['enum']);
+    }
+
+    /**
+     * Arrays go into a query string comma-separated. Unsaid, a generated
+     * client repeats the key and the API sees only one value.
+     */
+    public function testQueryArraysSayTheyAreCommaSeparated()
+    {
+        $parameter = $this->enrichedParameter('schools');
+
+        $this->assertSame('form', $parameter['style']);
+        $this->assertFalse($parameter['explode']);
+    }
+
+    public function testNonArrayQueryParametersSayNothingAboutSerialization()
+    {
+        $this->assertArrayNotHasKey('style', $this->enrichedParameter('status'));
+    }
+
+    public function testDayGranularDatesAreMarkedAsDates()
+    {
+        $this->assertSame('date', $this->enrichedParameter('on')['schema']['format']);
+    }
+
+    public function testSecondGranularDatesAreNotMarkedAsDates()
+    {
+        $this->assertNotSame('date', $this->enrichedParameter('at')['schema']['format'] ?? null);
+    }
+
+    public function testPeriodsAreTwoDates()
+    {
+        $this->assertSame('date', $this->enrichedParameter('period')['schema']['items']['format']);
+    }
+
+    public function testAFixedDefaultIsStated()
+    {
+        $this->assertSame(50, $this->enrichedParameter('limit')['schema']['default']);
+    }
+
+    /**
+     * Calling the closure here would freeze whatever it returned while the
+     * document was generated, and present that as the standing default.
+     */
+    public function testAComputedDefaultIsNotStated()
+    {
+        $schema = (array) $this->enrichedParameter('computed')['schema'];
+
+        $this->assertArrayNotHasKey('default', $schema);
+    }
+
+    public function testAnUnconditionallyRequiredParameterIsRequired()
+    {
+        $this->assertTrue($this->enrichedParameter('always')['required']);
+    }
+
+    /**
+     * Required only when another field is given is not required of
+     * everyone, and saying it is rejects valid requests before they are
+     * ever sent.
+     */
+    public function testAConditionallyRequiredParameterIsNotRequired()
+    {
+        $this->assertFalse($this->enrichedParameter('sometimes')['required']);
     }
 }

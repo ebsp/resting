@@ -118,6 +118,23 @@ class AnnotationsTest extends TestCase
         );
     }
 
+    /**
+     * The generated prose describes the validator, which is a fallback for
+     * fields nobody has described. Repeating it under a written sentence
+     * puts "The value must be a string" beneath a line that already said
+     * what the field is, in every parameter of every operation.
+     */
+    public function testAWrittenDocReplacesTheGeneratedValidatorDescription()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['POST'], 'documented', fn (DocumentedResource $r) => null));
+
+        $schema = new OpenAPI($routeCollection)->toArray();
+        $properties = $schema['components']['schemas'][OpenAPI::resourceRefName(DocumentedResource::class)]['properties'];
+
+        $this->assertSame(DocumentedResource::NAME_FIELD_DOC, $properties['name']['description']);
+    }
+
     public function testUndocumentedFieldHasNoDocDescription()
     {
         $routeCollection = new RouteCollection();
@@ -134,7 +151,12 @@ class AnnotationsTest extends TestCase
         }
     }
 
-    public function testDocOnEndpointMethodBecomesEndpointDescription()
+    /**
+     * One paragraph is a summary and nothing more. Repeating it as the
+     * description would make every reader read the same sentence twice
+     * before reaching anything they did not already have.
+     */
+    public function testASingleDocParagraphBecomesTheSummaryAndLeavesNoDescription()
     {
         $routeCollection = new RouteCollection();
         $routeCollection->add(new Route(['GET'], 'described', AnnotatedRoutes::describedEndpoint(...)));
@@ -144,8 +166,9 @@ class AnnotationsTest extends TestCase
 
         $this->assertSame(
             AnnotatedRoutes::DESCRIBED_ENDPOINT_DOC,
-            $schema['paths']['/described']['get']['description']
+            $schema['paths']['/described']['get']['summary']
         );
+        $this->assertArrayNotHasKey('description', $schema['paths']['/described']['get']);
     }
 
     public function testDocOnEndpointSupportsMultipleParagraphs()
@@ -156,11 +179,40 @@ class AnnotationsTest extends TestCase
         $openAPI = new OpenAPI($routeCollection);
         $schema = $openAPI->toArray();
 
-        $description = $schema['paths']['/multi']['get']['description'];
         $this->assertSame(
-            AnnotatedRoutes::MULTI_PARAGRAPH_DOC_FIRST . "\n\n" . AnnotatedRoutes::MULTI_PARAGRAPH_DOC_SECOND,
-            $description
+            AnnotatedRoutes::MULTI_PARAGRAPH_DOC_FIRST,
+            $schema['paths']['/multi']['get']['summary']
         );
+        $this->assertSame(
+            AnnotatedRoutes::MULTI_PARAGRAPH_DOC_SECOND,
+            $schema['paths']['/multi']['get']['description']
+        );
+    }
+
+    /**
+     * The handle a client keys off. Without it, anything generating code or
+     * tools from the document has to invent a name from the path.
+     */
+    public function testRouteNameBecomesOperationId()
+    {
+        $routeCollection = new RouteCollection();
+        $route = new Route(['GET'], 'described', AnnotatedRoutes::describedEndpoint(...));
+        $route->name('listDescribedThings');
+        $routeCollection->add($route);
+
+        $schema = new OpenAPI($routeCollection)->toArray();
+
+        $this->assertSame('listDescribedThings', $schema['paths']['/described']['get']['operationId']);
+    }
+
+    public function testAnUnnamedRouteHasNoOperationId()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'described', AnnotatedRoutes::describedEndpoint(...)));
+
+        $schema = new OpenAPI($routeCollection)->toArray();
+
+        $this->assertArrayNotHasKey('operationId', $schema['paths']['/described']['get']);
     }
 
     public function testDocOnRequestBodyParameterBecomesRequestBodyDescription()
@@ -237,7 +289,7 @@ class AnnotationsTest extends TestCase
         );
     }
 
-    public function testEndpointWithoutDocHasEmptyDescription()
+    public function testEndpointWithoutDocHasNoDescription()
     {
         $routeCollection = new RouteCollection();
         $routeCollection->add(new Route(['GET'], 'no-doc', fn () => null));
@@ -245,7 +297,7 @@ class AnnotationsTest extends TestCase
         $openAPI = new OpenAPI($routeCollection);
         $schema = $openAPI->toArray();
 
-        $this->assertSame('', $schema['paths']['/no-doc']['get']['description']);
+        $this->assertArrayNotHasKey('description', $schema['paths']['/no-doc']['get']);
     }
 
     public function testStackedDocOnEndpointConcatenatesAllParagraphs()
@@ -259,8 +311,12 @@ class AnnotationsTest extends TestCase
         $description = $schema['paths']['/stacked']['get']['description'];
 
         $this->assertSame(
+            AnnotatedRoutes::STACKED_ENDPOINT_DOC_FIRST,
+            $schema['paths']['/stacked']['get']['summary']
+        );
+
+        $this->assertSame(
             implode("\n\n", [
-                AnnotatedRoutes::STACKED_ENDPOINT_DOC_FIRST,
                 AnnotatedRoutes::STACKED_ENDPOINT_DOC_SECOND,
                 AnnotatedRoutes::STACKED_ENDPOINT_DOC_THIRD,
             ]),

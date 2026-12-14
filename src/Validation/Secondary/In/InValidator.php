@@ -19,6 +19,14 @@ class InValidator implements SecondaryValidator
         $this->options = array_values($options);
     }
 
+    /**
+     * @return array<int, mixed>
+     */
+    public function getOptions(): array
+    {
+        return $this->options;
+    }
+
     public function description(): string
     {
         $formatted = $this->format($this->options);
