@@ -30,6 +30,15 @@ class AnnotatedRoutes
     {
     }
 
+    public const SHARED_OPERATION_ID = 'listOrders';
+    public const SHARED_OPERATION_ID_QUALIFIED = 'listCustomerOrders';
+
+    #[OperationId(self::SHARED_OPERATION_ID)]
+    #[OperationId(self::SHARED_OPERATION_ID_QUALIFIED, path: 'v1/customers/orders')]
+    public static function sharedEndpoint(): void
+    {
+    }
+
     public const STACKED_PARAM_DOC_FIRST = 'Sed ut perspiciatis unde omnis iste natus error.';
     public const STACKED_PARAM_DOC_SECOND = 'Sit voluptatem accusantium doloremque laudantium.';
 

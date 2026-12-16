@@ -489,7 +489,7 @@ class OpenAPI implements Arrayable, Responsable
      *
      * Every segment is kept, including the version, so two versions of the
      * same resource cannot collide. A path parameter becomes "by" and its
-     * name, which is how the id reads aloud: getV2TeachersById.
+     * name, which is how the id reads aloud: getV1UsersByIdOrders.
      */
     protected static function deriveOperationId(Route $route, string $method): string
     {
@@ -532,7 +532,7 @@ class OpenAPI implements Arrayable, Responsable
         // operationId cannot key off a missing one. The route's own name is
         // deliberately not used: that is Laravel's handle for generating
         // URLs, and it means something else.
-        $endpoint['operationId'] = OperationId::forAction($actionReflection)
+        $endpoint['operationId'] = OperationId::forRoute($actionReflection, $route->uri())
             ?? static::deriveOperationId($route, $method);
 
         if ($summary !== null && $summary !== '') {

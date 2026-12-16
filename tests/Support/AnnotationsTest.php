@@ -231,13 +231,36 @@ class AnnotationsTest extends TestCase
     public function testAnUnnamedOperationIsNamedAfterItsMethodAndPath()
     {
         $routeCollection = new RouteCollection();
-        $routeCollection->add(new Route(['GET'], 'v2/teachers/{id}/absences', AnnotatedRoutes::describedEndpoint(...)));
+        $routeCollection->add(new Route(['GET'], 'v1/customers/{id}/orders', AnnotatedRoutes::describedEndpoint(...)));
 
         $schema = new OpenAPI($routeCollection)->toArray();
 
         $this->assertSame(
-            'getV2TeachersByIdAbsences',
-            $schema['paths']['/v2/teachers/{id}/absences']['get']['operationId']
+            'getV1CustomersByIdOrders',
+            $schema['paths']['/v1/customers/{id}/orders']['get']['operationId']
+        );
+    }
+
+    /**
+     * One action can serve two paths — the same list, once for everyone and
+     * once scoped to a customer — and they are two operations. They cannot
+     * share a name, so the exception is written beside the general case.
+     */
+    public function testAPathQualifiedOperationIdWinsForThatPath()
+    {
+        $routeCollection = new RouteCollection();
+        $routeCollection->add(new Route(['GET'], 'v1/orders', AnnotatedRoutes::sharedEndpoint(...)));
+        $routeCollection->add(new Route(['GET'], 'v1/customers/orders', AnnotatedRoutes::sharedEndpoint(...)));
+
+        $schema = new OpenAPI($routeCollection)->toArray();
+
+        $this->assertSame(
+            AnnotatedRoutes::SHARED_OPERATION_ID,
+            $schema['paths']['/v1/orders']['get']['operationId']
+        );
+        $this->assertSame(
+            AnnotatedRoutes::SHARED_OPERATION_ID_QUALIFIED,
+            $schema['paths']['/v1/customers/orders']['get']['operationId']
         );
     }
 
@@ -249,11 +272,11 @@ class AnnotationsTest extends TestCase
     {
         $routeCollection = new RouteCollection();
         foreach ([
-            ['GET', 'v1/teachers'],
-            ['GET', 'v2/teachers'],
-            ['POST', 'v2/teachers'],
-            ['GET', 'v2/teachers/{id}'],
-            ['GET', 'v2/teacher-absences'],
+            ['GET', 'v1/users'],
+            ['GET', 'v2/users'],
+            ['POST', 'v2/users'],
+            ['GET', 'v2/users/{id}'],
+            ['GET', 'v2/user-orders'],
         ] as [$method, $uri]) {
             $routeCollection->add(new Route([$method], $uri, AnnotatedRoutes::describedEndpoint(...)));
         }
@@ -268,9 +291,9 @@ class AnnotationsTest extends TestCase
         }
 
         $this->assertSame($ids, array_unique($ids));
-        $this->assertContains('getV1Teachers', $ids);
-        $this->assertContains('getV2TeachersById', $ids);
-        $this->assertContains('getV2TeacherAbsences', $ids);
+        $this->assertContains('getV1Users', $ids);
+        $this->assertContains('getV2UsersById', $ids);
+        $this->assertContains('getV2UserOrders', $ids);
     }
 
     public function testDocOnRequestBodyParameterBecomesRequestBodyDescription()
